@@ -2083,35 +2083,6 @@
         radial-gradient(ellipse 30% 30% at 50% 50%, rgba(253,224,71,0.1), transparent 50%);
     }
 
-    /* Login language selector */
-    .auth-language-picker {
-      display:flex; align-items:center; justify-content:space-between;
-      gap:12px; margin-top:18px; margin-bottom:0;
-      padding:10px 12px; border-radius:12px;
-      background:rgba(2,6,23,0.45);
-      border:1px solid rgba(148,163,184,0.15);
-    }
-    .auth-language-label {
-      font-size:.7rem; font-weight:700; letter-spacing:.06em;
-      text-transform:uppercase; color:#94a3b8; flex-shrink:0;
-    }
-    .auth-language-options { display:flex; gap:6px; }
-    .auth-language-btn {
-      border:1px solid rgba(148,163,184,.28); border-radius:8px;
-      padding:7px 10px; background:rgba(15,23,42,.65);
-      color:#cbd5e1; font-size:.72rem; font-weight:700;
-      cursor:pointer; transition:all .18s ease;
-    }
-    .auth-language-btn:hover { border-color:#38bdf8; color:#fff; }
-    .auth-language-btn.active {
-      color:#fff; border-color:#38bdf8;
-      background:linear-gradient(135deg,#0ea5e9,#6366f1);
-      box-shadow:0 0 0 2px rgba(56,189,248,.14);
-    }
-    @media(max-width:420px) {
-      .auth-language-picker,.auth-theme-picker { gap:8px; padding:9px 10px; }
-      .auth-language-btn { padding:7px 8px; }
-    }
     .auth-theme-picker {
       display: flex; align-items: center; justify-content: space-between;
       gap: 12px; margin-top: 18px; margin-bottom: 4px;
@@ -2976,7 +2947,7 @@
         <label>Role</label>
         <select id="reg-role" onchange="updateRegisterLabel()"><option value="mahasiswa">Student</option><option value="dosen">Lecturer</option></select>
       </div>
-      <button type="button" class="auth-btn" onclick="doRegister()">Register Now</button>
+      <button type="button" class="auth-btn" onclick="doRegister().catch(e=>console.error(e))">Register Now</button>
     </div>
     
     <div id="form-reset" style="display:none">
@@ -3001,15 +2972,6 @@
       <button type="button" class="forgot-btn" onclick="closeResetModal()" id="reset-back-login" style="margin-top:12px">← Back to Sign In</button>
     </div>
 
-    <div class="auth-language-picker" id="auth-language-picker" aria-label="Language selection">
-      <span class="auth-language-label" id="auth-language-label">Language</span>
-      <div class="auth-language-options">
-        <button type="button" class="auth-language-btn" id="auth-lang-en"
-          onclick="setLanguage('en')" lang="en" aria-pressed="false">English</button>
-        <button type="button" class="auth-language-btn" id="auth-lang-id"
-          onclick="setLanguage('id')" lang="id" aria-pressed="false">Bahasa Indonesia</button>
-      </div>
-    </div>
     <div class="auth-theme-picker" id="auth-theme-picker">
       <span class="auth-theme-label" id="auth-theme-label">Theme</span>
       <div class="auth-theme-chips">
@@ -3284,6 +3246,7 @@
         <table class="admin-table">
           <thead>
             <tr>
+              <th>Status</th>
               <th>Sign In</th>
               <th>Name</th>
               <th>Role</th>
@@ -3493,18 +3456,18 @@
 
   // Online helpers
   async function cloudGetUser(id){
-    if(!firebaseReady) return null;
+    if(!firebaseReady || !db) return null;
     try{
       const snap = await db.collection("users").doc(String(id).toLowerCase()).get();
       return snap.exists ? {id: snap.id, ...snap.data()} : null;
-    }catch(e){console.error(e); return null;}
+    }catch(e){console.error("cloudGetUser", e); return null;}
   }
   async function cloudSetUser(id, data){
-    if(!firebaseReady) return false;
+    if(!firebaseReady || !db) return false;
     try{
       await db.collection("users").doc(String(id).toLowerCase()).set(data, {merge:true});
       return true;
-    }catch(e){console.error(e); return false;}
+    }catch(e){console.error("cloudSetUser", e); return false;}
   }
   async function cloudDeleteUser(id){
     if(!firebaseReady) return false;
@@ -3522,6 +3485,65 @@
       return map;
     }catch(e){console.error(e); return null;}
   }
+
+  // ===== Online presence (who is accessing the site) =====
+  let presenceTimer = null;
+  const PRESENCE_TTL_MS = 90 * 1000;
+
+  async function cloudSetPresence(online){
+    if(!firebaseReady || !db || !currentNIM) return false;
+    try{
+      const id = String(currentNIM).toLowerCase();
+      await db.collection("presence").doc(id).set({
+        loginId: currentNIM,
+        nama: (profile && profile.nama) || currentNIM,
+        role: currentRole || "mahasiswa",
+        email: (profile && profile.email) || "",
+        online: !!online,
+        lastSeen: Date.now(),
+        lastSeenISO: new Date().toISOString(),
+        userAgent: (navigator.userAgent||"").slice(0,120)
+      }, {merge:true});
+      return true;
+    }catch(e){ console.warn("presence", e); return false; }
+  }
+
+  async function cloudListPresence(){
+    if(!firebaseReady || !db) return {};
+    try{
+      const snap = await db.collection("presence").get();
+      const map = {};
+      snap.forEach(doc => { map[doc.id] = doc.data(); });
+      return map;
+    }catch(e){ console.warn("list presence", e); return {}; }
+  }
+
+  function startPresenceHeartbeat(){
+    stopPresenceHeartbeat();
+    try{ cloudSetPresence(true); }catch(e){}
+    presenceTimer = setInterval(function(){ cloudSetPresence(true); }, 30000);
+    try{ window.addEventListener("beforeunload", onPresenceUnload); }catch(e){}
+  }
+  function stopPresenceHeartbeat(){
+    if(presenceTimer){ clearInterval(presenceTimer); presenceTimer = null; }
+    try{ window.removeEventListener("beforeunload", onPresenceUnload); }catch(e){}
+  }
+  function onPresenceUnload(){
+    try{
+      if(firebaseReady && db && currentNIM){
+        const id = String(currentNIM).toLowerCase();
+        db.collection("presence").doc(id).set({online:false, lastSeen:Date.now()}, {merge:true});
+      }
+    }catch(e){}
+  }
+  function isPresenceOnline(p){
+    if(!p) return false;
+    if(p.online === false) return false;
+    const t = p.lastSeen || 0;
+    return (Date.now() - t) < PRESENCE_TTL_MS;
+  }
+
+
   const defaultTasks = [
     { id:1, part:"Frame Input Sensor", part_id:"Sensor Input Frame", type:"Cleaning & Adjustment", type_id:"Pembersihan & Penyetelan", desc:"Clean sensor head with soft brush. Adjust with feeler gauge 1.0mm.", desc_id:"Bersihkan kepala sensor dengan kuas lembut. Setel dengan feeler gauge 1.0mm.", freq:"Every 3 Months", freq_id:"Setiap 3 Bulan", priority:"High", priority_id:"Tinggi" },
     { id:2, part:"Frame Position Sensor (FPS)", part_id:"Sensor Posisi Frame (FPS)", type:"Cleaning & Adjustment", type_id:"Pembersihan & Penyetelan", desc:"Clean FPS head. Check Y-position and amplifier.", desc_id:"Bersihkan kepala FPS. Periksa posisi Y dan amplifier.", freq:"Every 3 Months", freq_id:"Setiap 3 Bulan", priority:"High", priority_id:"Tinggi" },
@@ -3630,7 +3652,7 @@
     if(!idEl||!nameEl||!emailEl||!passEl||!pass2El||!roleEl){showMsg("Registration form is not ready. Please reload the page.","error");return;}
     const id=idEl.value.trim(), nama=nameEl.value.trim(), email=emailEl.value.trim(), pass=passEl.value, pass2=pass2El.value, role=roleEl.value;
     if(!id||!nama||!email||!pass){showMsg("ID, name, email, and password are required","error");return;}
-    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){showMsg("Format email tidak valid","error");return;}
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){showMsg("Invalid email format","error");return;}
     if(pass.length<8){showMsg("Password must be at least 8 characters","error");return;}
     if(pass!==pass2){showMsg("Password confirmation does not match","error");return;}
     if(id.toUpperCase()==="MASTER"){showMsg("MASTER ID cannot be registered as a normal user","error");return;}
@@ -3639,21 +3661,37 @@
     const now=nowStr();
     const userData={password:pass,role,nama,email,nim:role==="mahasiswa"?id:"",loginId:id,firstAccess:now,lastAccess:now};
 
-    // Cek online dulu
-    if(firebaseReady){
-      const existing=await cloudGetUser(key);
-      if(existing){showMsg("Account already registered (online). Please sign in.","error");return;}
-      const ok=await cloudSetUser(key, userData);
-      if(!ok){showMsg("Online registration failed. Check Firebase config / connection.","error");return;}
-    } else {
-      const users=getUsers();
-      if(users[key]){showMsg("Account already registered. Please sign in.","error");return;}
-      users[key]=userData; saveUsers(users);
+    // Local check first (always available)
+    const users=getUsers();
+    if(users[key]){showMsg("Account already registered. Please sign in.","error");return;}
+
+    let onlineOk = false;
+    if(firebaseReady && db){
+      try{
+        const existing = await cloudGetUser(key);
+        if(existing){showMsg("Account already registered (online). Please sign in.","error");return;}
+        onlineOk = await cloudSetUser(key, userData);
+      }catch(e){
+        console.warn("Firebase register error, fallback local:", e);
+        onlineOk = false;
+      }
     }
-    // simpan juga lokal sebagai cache
-    const users=getUsers(); users[key]=userData; saveUsers(users);
-    showMsg("Account registered online successfully! Please sign in.","success");
-    setTimeout(()=>{switchTab("login");document.getElementById("login-nim").value=id;document.getElementById("login-pass").value="";},700);
+
+    // Always save locally so registration never blocks the user
+    users[key]=userData;
+    saveUsers(users);
+
+    if(onlineOk){
+      showMsg("Account registered successfully (online + local)! Please sign in.","success");
+    } else {
+      showMsg("Account registered successfully (local). Please sign in.","success");
+    }
+    setTimeout(()=>{
+      try{ switchTab("login"); }catch(e){}
+      const ln=document.getElementById("login-nim"), lp=document.getElementById("login-pass");
+      if(ln) ln.value=id;
+      if(lp) lp.value="";
+    },700);
   }
 
   async function doLogin(){
@@ -3667,6 +3705,7 @@
       saveProfileData();
       document.getElementById("auth-screen").classList.add("is-hidden");document.getElementById("auth-screen").style.display="none";document.getElementById("app").classList.add("is-logged-in");document.getElementById("app").style.display="block";
       try{profile.photo=localStorage.getItem("profile_photo_"+currentNIM)||""}catch(e){};updateHeaderProfile();if(typeof updateHome==="function")updateHome();applyRoleUI();if(typeof applyLang==="function")applyLang();showPage("home");if(typeof renderHomeDashboard==="function")renderHomeDashboard();
+      try{ if(typeof startPresenceHeartbeat==="function") startPresenceHeartbeat(); }catch(e){}
       return;
     }
 
@@ -3714,7 +3753,7 @@
      4. Fill EMAILJS_CONFIG below
   */
   const EMAILJS_CONFIG = {
-    publicKey: "l-tGOHhCoPYIVWhUP",
+    publicKey: "smYHt1pUHp4kE4Ol4",
     serviceId: "service_81s6btr",
     templateId: "template_covai2i"
   };
@@ -3958,7 +3997,16 @@
   function changeChecklistMachine(){selectedMachine=document.getElementById("checklist-machine").value;loadData();document.getElementById("selected-machine-label").textContent=selectedMachine;renderChecklist();}
 
   function applyRoleUI(){document.querySelectorAll(".admin-only").forEach(el=>el.style.display=isMaster()?"":"none");updateHome();}
-  function doLogout(){currentNIM=null;currentRole=null;profile={};tasks=[];taskState={};document.getElementById("app").classList.remove("is-logged-in");document.getElementById("app").style.display="none";document.getElementById("auth-screen").classList.remove("is-hidden");document.getElementById("auth-screen").style.display="flex";document.getElementById("login-nim").value="";document.getElementById("login-pass").value="";hideMsg();}
+  
+  setInterval(function(){
+    try{
+      if(typeof isMaster==="function" && isMaster() && document.getElementById("page-admin") && document.getElementById("page-admin").classList.contains("active")){
+        if(typeof renderUsers==="function") renderUsers();
+      }
+    }catch(e){}
+  }, 30000);
+
+  function doLogout(){try{ if(typeof stopPresenceHeartbeat==="function"){ stopPresenceHeartbeat(); if(typeof cloudSetPresence==="function") cloudSetPresence(false); } }catch(e){} currentNIM=null;currentRole=null;profile={};tasks=[];taskState={};document.getElementById("app").classList.remove("is-logged-in");document.getElementById("app").style.display="none";document.getElementById("auth-screen").classList.remove("is-hidden");document.getElementById("auth-screen").style.display="flex";document.getElementById("login-nim").value="";document.getElementById("login-pass").value="";hideMsg();}
   function updateHeaderProfile(){const name=profile.nama||currentNIM||"User";document.getElementById("header-name").textContent=name.length>14?name.slice(0,12)+"…":name;if(typeof updateHeaderAvatar==="function") updateHeaderAvatar(); else document.getElementById("header-avatar").textContent=(profile.nama||currentNIM||"?").charAt(0).toUpperCase();updateHome();if(typeof renderHomeDashboard==="function")renderHomeDashboard();}
   
   function ensureAuthOrApp(){
@@ -4126,11 +4174,10 @@
     const thead = document.querySelector("#page-admin .admin-table thead tr");
     if(thead){
       const headers = L
-        ? ["Masuk","Nama","Peran","Email","Akses Terakhir","Aksi"]
-        : ["Sign In","Name","Role","Email","Last Access","Actions"];
+        ? ["Status","Masuk","Nama","Peran","Email","Akses Terakhir","Aksi"]
+        : ["Status","Sign In","Name","Role","Email","Last Access","Actions"];
       thead.innerHTML = headers.map(h=>`<th>${h}</th>`).join("");
     }
-    // Admin buttons
     document.querySelectorAll('#page-admin .controls .btn').forEach(btn=>{
       const oc = btn.getAttribute('onclick')||'';
       if(oc.includes('addMasterUser')) btn.textContent = L?'+ Tambah User':'+ Add User';
@@ -4138,15 +4185,44 @@
       if(oc.includes('changeMasterPassword')) btn.textContent = L?'Ubah Password Master':'Change Password Master';
     });
     const adminDesc = document.querySelector('#page-admin .hero p, #page-admin p');
-    if(adminDesc && /student|mahasiswa|Firebase/i.test(adminDesc.textContent)){
+    if(adminDesc){
       adminDesc.innerHTML = L
-        ? 'Kelola akses akun mahasiswa dan dosen. Data user disimpan <strong>online</strong> (Firebase) sehingga terlihat dari semua perangkat.'
-        : 'Manage student and lecturer account access. User data is stored <strong>online</strong> (Firebase) so it is visible from all devices.';
+        ? 'Kelola user & pantau siapa yang sedang online. Status hijau = aktif dalam 90 detik terakhir (Firebase presence).'
+        : 'Manage users & monitor who is online. Green status = active in the last 90 seconds (Firebase presence).';
     }
 
+    // Presence map (who is currently on the site)
+    let presence = {};
+    try{ presence = await cloudListPresence(); }catch(e){ presence = {}; }
+
+    // Also list presence-only visitors not in users (optional)
     const entries = Object.entries(users||{});
+    // Merge presence keys that exist only in presence
+    Object.keys(presence).forEach(pid=>{
+      if(!users[pid] && !entries.find(([k])=>k===pid)){
+        entries.push([pid, {
+          loginId: presence[pid].loginId||pid,
+          nama: presence[pid].nama||pid,
+          role: presence[pid].role||"-",
+          email: presence[pid].email||"",
+          lastAccess: presence[pid].lastSeenISO||"-"
+        }]);
+      }
+    });
+
+    const onlineCount = entries.filter(([key])=>isPresenceOnline(presence[key])).length;
+    if(statusEl){
+      statusEl.innerHTML = firebaseReady
+        ? (L
+          ? `● Mode Online · <strong style="color:var(--success,#22c55e)">${onlineCount}</strong> user sedang aktif`
+          : `● Online Mode · <strong style="color:var(--success,#22c55e)">${onlineCount}</strong> user active now`)
+        : (L
+          ? "○ Mode Lokal — aktifkan Firebase Rules agar bisa melihat user dari perangkat lain"
+          : "○ Local Mode — enable Firebase Rules to see users from other devices");
+    }
+
     if(!entries.length){
-      tbody.innerHTML=`<tr><td colspan="6" style="text-align:center;color:var(--muted)">${L?"Belum ada user terdaftar.":"No registered users."}</td></tr>`;
+      tbody.innerHTML=`<tr><td colspan="7" style="text-align:center;color:var(--muted)">${L?"Belum ada user terdaftar.":"No registered users."}</td></tr>`;
       return;
     }
     tbody.innerHTML = entries.map(([key,u])=>{
@@ -4154,12 +4230,20 @@
       const roleShow = roleRaw==="mahasiswa"||roleRaw==="student" ? (L?"mahasiswa":"student")
         : roleRaw==="dosen"||roleRaw==="lecturer" ? (L?"dosen":"lecturer")
         : (u.role||"-");
+      const on = isPresenceOnline(presence[key]);
+      const statusHtml = on
+        ? `<span style="display:inline-flex;align-items:center;gap:6px;color:#22c55e;font-weight:700"><span style="width:8px;height:8px;border-radius:50%;background:#22c55e;box-shadow:0 0 8px #22c55e"></span>${L?"Online":"Online"}</span>`
+        : `<span style="display:inline-flex;align-items:center;gap:6px;color:var(--muted)"><span style="width:8px;height:8px;border-radius:50%;background:#64748b"></span>${L?"Offline":"Offline"}</span>`;
+      const lastSeen = on && presence[key] && presence[key].lastSeenISO
+        ? presence[key].lastSeenISO
+        : (u.lastAccess||"-");
       return `<tr>
+        <td>${statusHtml}</td>
         <td><strong>${esc(u.loginId||key)}</strong></td>
         <td>${esc(u.nama||"-")}</td>
         <td><span class="role-chip">${esc(roleShow)}</span></td>
         <td>${esc(u.email||"-")}</td>
-        <td>${esc(u.lastAccess||"-")}</td>
+        <td>${esc(lastSeen)}</td>
         <td><button class="btn danger" onclick="removeUser('${esc(key)}')">${L?"Hapus Akses":"Delete Access"}</button></td>
       </tr>`;
     }).join("");
@@ -5510,10 +5594,9 @@ async function addMasterUser(){
     return (I18N[appLang] && I18N[appLang][key]) || (I18N.en[key]) || key;
   }
 
-  function setLanguage(lang){
-    if(lang !== "en" && lang !== "id") return;
-    appLang = lang;
-    try{ localStorage.setItem("app_lang", appLang); }catch(e){}
+  function toggleLang(){
+    appLang = appLang === "en" ? "id" : "en";
+    localStorage.setItem("app_lang", appLang);
     const lb = document.getElementById("lang-btn");
     if(lb) lb.textContent = appLang === "id" ? "ID" : "EN";
     try{ applyLang(); }catch(e){ console.error("applyLang", e); }
@@ -5531,16 +5614,6 @@ async function addMasterUser(){
     try{ if(typeof renderUsers==="function" && isMaster()) renderUsers(); }catch(e){}
     try{ if(typeof updateThemePickerUI==="function") updateThemePickerUI(); }catch(e){}
     try{ if(typeof renderGuideLang==="function") renderGuideLang(); }catch(e){}
-    const enBtn = document.getElementById("auth-lang-en");
-    const idBtn = document.getElementById("auth-lang-id");
-    if(enBtn){ enBtn.classList.toggle("active", appLang==="en"); enBtn.setAttribute("aria-pressed", appLang==="en" ? "true" : "false"); }
-    if(idBtn){ idBtn.classList.toggle("active", appLang==="id"); idBtn.setAttribute("aria-pressed", appLang==="id" ? "true" : "false"); }
-    const authLabel = document.getElementById("auth-language-label");
-    if(authLabel) authLabel.textContent = appLang==="id" ? "Bahasa" : "Language";
-  }
-
-  function toggleLang(){
-    setLanguage(appLang === "en" ? "id" : "en");
   }
 
   
@@ -5728,12 +5801,6 @@ async function addMasterUser(){
     if(lob) lob.textContent = T("btn_sign_out", L?"Keluar":"Sign Out");
     const atl = document.getElementById("auth-theme-label");
     if(atl) atl.textContent = L ? "Tema" : "Theme";
-    const authLangLabel = document.getElementById("auth-language-label");
-    if(authLangLabel) authLangLabel.textContent = L ? "Bahasa" : "Language";
-    const authEnBtn = document.getElementById("auth-lang-en");
-    const authIdBtn = document.getElementById("auth-lang-id");
-    if(authEnBtn){ authEnBtn.classList.toggle("active", !L); authEnBtn.setAttribute("aria-pressed", !L ? "true" : "false"); }
-    if(authIdBtn){ authIdBtn.classList.toggle("active", L); authIdBtn.setAttribute("aria-pressed", L ? "true" : "false"); }
     const langBtn = document.getElementById("lang-btn");
     if(langBtn) langBtn.textContent = L ? "ID" : "EN";
 
